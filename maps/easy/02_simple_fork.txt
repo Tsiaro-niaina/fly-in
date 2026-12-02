@@ -1,4 +1,3 @@
-# Easy Level 2: Simple fork with two paths
 nb_drones: 4
 
 start_hub: start 0 0 [color=green]

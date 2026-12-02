@@ -6,6 +6,7 @@ from typing import NamedTuple
 
 
 class ZoneType(Enum):
+    """Define the movement rules available for a map zone."""
     NORMAL = "normal"
     BLOCKED = "blocked"
     RESTRICTED = "restricted"
@@ -19,6 +20,7 @@ class Zone:
                  zone_type: ZoneType = ZoneType.NORMAL,
                  color: str | None = None,
                  max_drones: int = 1) -> None:
+        """Store the zone identity, coordinates, entry type and capacity."""
         self.name = name
         self.x = x
         self.y = y
@@ -35,9 +37,11 @@ class Zone:
 
     @property
     def is_blocked(self) -> bool:
+        """Return whether drones must avoid this zone."""
         return self.zone_type is ZoneType.BLOCKED
 
     def __repr__(self) -> str:
+        """Return a debugging label with the zone name and type."""
         return f"Zone({self.name!r}, {self.zone_type.value})"
 
 
@@ -45,6 +49,7 @@ class Connection:
     """A bidirectional link between two zones."""
 
     def __init__(self, a: Zone, b: Zone, capacity: int = 1) -> None:
+        """Store both endpoints and their shared crossing capacity."""
         self.a = a
         self.b = b
         self.capacity = capacity
@@ -63,10 +68,11 @@ class Connection:
         raise ValueError(f"{zone.name} is not an end of {self!r}")
 
     def __repr__(self) -> str:
+        """Return a debugging label with both endpoint names."""
         return f"Connection({self.a.name}-{self.b.name})"
 
 
-class Position(NamedTuple):
+class DronePosition(NamedTuple):
     """Where a drone is at the end of a turn.
 
     link is the connection crossed during that turn (None if the drone
@@ -79,12 +85,13 @@ class Position(NamedTuple):
     flying: bool = False
 
 
-class Graph:
+class DroneNetwork:
     """The whole network, built once by the parser and never modified."""
 
     def __init__(self, nb_drones: int, zones: dict[str, Zone],
                  connections: list[Connection],
                  start: Zone, end: Zone) -> None:
+        """Index the network connections by zone for neighbor lookups."""
         self.nb_drones = nb_drones
         self.zones = zones
         self.connections = connections

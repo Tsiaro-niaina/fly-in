@@ -2,12 +2,11 @@
 
 from typing import NamedTuple
 
-from models import Graph, Position, Zone
-from pathfinder import Pathfinder
+from draft import DroneNetwork, DronePosition, Zone
+from pathfinder import DroneRoutePlanner
 from reservations import ReservationTable
 
-# (drone number, destination, origin when the drone takes off for a
-# restricted zone, None otherwise)
+
 Movement = tuple[int, Zone, Zone | None]
 
 
@@ -15,7 +14,9 @@ class SimulationError(Exception):
     """The drones cannot be routed."""
 
 
-class Statistics(NamedTuple):
+class SimulationStatistics(NamedTuple):
+    """Fleet arrival times, average throughput and summed travel cost."""
+
     turns: int
     moves_per_turn: float
     turns_per_drone: float
@@ -29,30 +30,33 @@ class Simulation:
     it, so the final schedule never breaks a capacity rule.
     """
 
-    def __init__(self, graph: Graph) -> None:
+    def __init__(self, graph: DroneNetwork) -> None:
+        """Store the network and prepare an empty list of drone routes."""
         self.graph = graph
-        self.paths: list[list[Position]] = []
+        self.paths: list[list[DronePosition]] = []
 
     def run(self) -> None:
+        """Plan and reserve each route in drone number order."""
         if not self.graph.end_is_reachable():
             raise SimulationError("end_hub cannot be reached from start_hub")
-        table = ReservationTable()
-        finder = Pathfinder(self.graph, table)
+        reservations = ReservationTable()
+        route_planner = DroneRoutePlanner(self.graph, reservations)
         self.paths = []
-        latest = 0
+        last_arrival = 0
         for number in range(1, self.graph.nb_drones + 1):
-            # A drone that waits for everybody else to be delivered can
-            # always walk the shortest path alone, so this limit is safe.
-            limit = latest + finder.start_distance
-            path = finder.find(limit)
+            limit = last_arrival + route_planner.start_distance
+            path = route_planner.find(limit)
             if path is None:
                 raise SimulationError(f"no path found for drone D{number}")
-            table.reserve(path)
+            reservations.reserve(path)
             self.paths.append(path)
-            latest = max(latest, len(path) - 1)
+            last_arrival = max(last_arrival, len(path) - 1)
 
     @property
     def turns(self) -> int:
+        """Return the last arrival turn, or zero before any routes are
+        planned.
+        """
         return max((len(path) - 1 for path in self.paths), default=0)
 
     def movements(self, turn: int) -> list[Movement]:
@@ -61,9 +65,9 @@ class Simulation:
         for number, path in enumerate(self.paths, start=1):
             if turn >= len(path) or path[turn].link is None:
                 continue
-            here = path[turn]
-            origin = path[turn - 1].zone if here.flying else None
-            result.append((number, here.zone, origin))
+            position = path[turn]
+            origin = path[turn - 1].zone if position.flying else None
+            result.append((number, position.zone, origin))
         return result
 
     def output_lines(self) -> list[str]:
@@ -79,7 +83,8 @@ class Simulation:
             lines.append(" ".join(moves))
         return lines
 
-    def statistics(self) -> Statistics:
+    def statistics(self) -> SimulationStatistics:
+        """Count crossing turns and average arrival times across the fleet."""
         moves = 0
         cost = 0
         for path in self.paths:
@@ -88,10 +93,10 @@ class Simulation:
                     moves += 1
                     if not position.flying:
                         cost += position.zone.cost
-        nb = len(self.paths)
+        drone_count = len(self.paths)
         arrivals = sum(len(path) - 1 for path in self.paths)
-        return Statistics(
+        return SimulationStatistics(
             turns=self.turns,
             moves_per_turn=moves / self.turns if self.turns else 0.0,
-            turns_per_drone=arrivals / nb if nb else 0.0,
+            turns_per_drone=arrivals / drone_count if drone_count else 0.0,
             total_cost=cost)

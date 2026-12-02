@@ -4,14 +4,14 @@ import heapq
 from collections.abc import Iterator
 from itertools import count
 
-from models import Connection, Graph, Position, Zone, ZoneType
+from draft import Connection, DroneNetwork, DronePosition, Zone, ZoneType
 from reservations import ReservationTable
 
 State = tuple[Zone, int]
 Move = tuple[Zone, int, Connection | None, int]
 
 
-class Pathfinder:
+class DroneRoutePlanner:
     """Finds the fastest path that fits around already booked drones.
 
     The heuristic is the shortest travel time to the end zone when
@@ -21,72 +21,88 @@ class Pathfinder:
     the most priority zones wins.
     """
 
-    def __init__(self, graph: Graph, table: ReservationTable) -> None:
+    def __init__(self, graph: DroneNetwork,
+                 reservations: ReservationTable) -> None:
+        """Compute solo travel times and retain the fleet's reservation
+        table.
+        """
         self.graph = graph
-        self.table = table
-        self._to_end = self._distances_to_end()
+        self.reservations = reservations
+        self._remaining_turns = self._distances_to_end()
 
     @property
     def start_distance(self) -> int:
         """Turns needed by a lone drone to go from start to end."""
-        return self._to_end[self.graph.start]
+        return self._remaining_turns[self.graph.start]
 
     def _distances_to_end(self) -> dict[Zone, int]:
+        """Compute solo travel times by running Dijkstra backwards."""
         end = self.graph.end
-        dist = {end: 0}
+        distance = {end: 0}
         order = count()
         queue = [(0, next(order), end)]
         while queue:
-            d, _, zone = heapq.heappop(queue)
-            if d > dist[zone]:
+            travel_time, _, zone = heapq.heappop(queue)
+            if travel_time > distance[zone]:
                 continue
-            for other, _ in self.graph.neighbors(zone):
-                # a drone coming from "other" pays the cost of entering zone
-                new = d + zone.cost
-                if new < dist.get(other, new + 1):
-                    dist[other] = new
-                    heapq.heappush(queue, (new, next(order), other))
-        return dist
+            candidate_time = travel_time + zone.cost
+            for predecessor, _ in self.graph.neighbors(zone):
+                known_time = distance.get(predecessor)
+                if known_time is None or candidate_time < known_time:
+                    distance[predecessor] = candidate_time
+                    entry = (candidate_time, next(order), predecessor)
+                    heapq.heappush(queue, entry)
+        return distance
 
-    def find(self, limit: int) -> list[Position] | None:
+    def find(self, limit: int) -> list[DronePosition] | None:
         """Best path arriving no later than turn limit, or None."""
-        start, end = self.graph.start, self.graph.end
-        best: dict[State, int] = {(start, 0): 0}
+        start = self.graph.start
+        if self.start_distance > limit:
+            return None
+
+        priority_visits = {(start, 0): 0}
         parent: dict[State, tuple[State, Connection | None]] = {}
-        order = count()
-        queue = [(self._to_end[start], 0, next(order), start, 0)]
+        insertion_order = count()
+        queue = [(self.start_distance, 0, next(insertion_order), start)]
         while queue:
-            _, neg_priority, _, zone, turn = heapq.heappop(queue)
-            priority = -neg_priority
-            if best[(zone, turn)] > priority:
-                continue
-            if zone is end:
-                return self._build_path((zone, turn), parent)
+            _, turn, _, zone = heapq.heappop(queue)
+            current = (zone, turn)
+            if zone is self.graph.end:
+                return self._build_path(current, parent)
+
+            current_visits = priority_visits[current]
             for target, arrival, link, gain in self._moves(zone, turn, limit):
-                state = (target, arrival)
-                new_priority = priority + gain
-                if state in best and best[state] >= new_priority:
+                estimated_finish = arrival + self._remaining_turns[target]
+                if estimated_finish > limit:
                     continue
-                best[state] = new_priority
-                parent[state] = ((zone, turn), link)
-                estimate = arrival + self._to_end[target]
-                heapq.heappush(
-                    queue,
-                    (estimate, -new_priority, next(order), target, arrival))
+                state = (target, arrival)
+                visits = current_visits + gain
+                if state not in priority_visits:
+                    heapq.heappush(queue, (estimated_finish, arrival,
+                                           next(insertion_order), target))
+                elif visits <= priority_visits[state]:
+                    continue
+                priority_visits[state] = visits
+                parent[state] = (current, link)
         return None
 
     def _moves(self, zone: Zone, turn: int, limit: int) -> Iterator[Move]:
         """Everything a drone can do from zone at the end of turn."""
-        if turn + 1 <= limit and self.table.zone_free(zone, turn + 1):
-            yield zone, turn + 1, None, 0
+        next_turn = turn + 1
+        if next_turn > limit:
+            return
+        if self.reservations.zone_free(zone, next_turn):
+            yield zone, next_turn, None, 0
         for target, link in self.graph.neighbors(zone):
             arrival = turn + target.cost
-            if arrival > limit or target not in self._to_end:
+            if arrival > limit or target not in self._remaining_turns:
                 continue
-            crossing = range(turn + 1, arrival + 1)
-            if not all(self.table.link_free(link, t) for t in crossing):
+            if not self.reservations.link_free(link, next_turn):
                 continue
-            if not self.table.zone_free(target, arrival):
+            if arrival > next_turn and not self.reservations.link_free(
+                    link, arrival):
+                continue
+            if not self.reservations.zone_free(target, arrival):
                 continue
             gain = 1 if target.zone_type is ZoneType.PRIORITY else 0
             yield target, arrival, link, gain
@@ -94,19 +110,17 @@ class Pathfinder:
     def _build_path(
             self, goal: State,
             parent: dict[State, tuple[State, Connection | None]]
-    ) -> list[Position]:
-        steps: list[Position] = []
+    ) -> list[DronePosition]:
+        """Expand parent moves into one position for each elapsed turn."""
+        steps: list[DronePosition] = []
         state = goal
         while state in parent:
-            (prev_zone, prev_turn), link = parent[state]
+            previous, link = parent[state]
             zone, turn = state
-            if link is None:
-                steps.append(Position(zone))
-            else:
-                steps.append(Position(zone, link))
-                if turn - prev_turn == 2:
-                    steps.append(Position(zone, link, True))
-            state = (prev_zone, prev_turn)
-        steps.append(Position(self.graph.start))
+            steps.append(DronePosition(zone, link))
+            if turn - previous[1] == 2:
+                steps.append(DronePosition(zone, link, True))
+            state = previous
+        steps.append(DronePosition(self.graph.start))
         steps.reverse()
         return steps

@@ -1,4 +1,3 @@
-# Easy Level 3: Basic capacity management
 nb_drones: 4
 
 start_hub: start 0 0 [color=green]

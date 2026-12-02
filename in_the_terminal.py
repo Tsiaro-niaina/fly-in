@@ -1,10 +1,8 @@
 """Colored terminal view of a finished simulation."""
 
-from models import Zone
+from draft import Zone
 from simulation import Simulation
 
-# Zone colors are free words in the map files. Unknown words are simply
-# not colored. "black" is drawn on a white background to stay readable.
 ANSI_CODES = {
     "red": "31", "green": "32", "yellow": "33", "blue": "34",
     "magenta": "35", "purple": "35", "cyan": "36", "white": "37",
@@ -22,6 +20,7 @@ class TerminalRenderer:
 
     def __init__(self, simulation: Simulation, color: bool = True,
                  states: bool = False) -> None:
+        """Store the schedule and its terminal display options."""
         self.simulation = simulation
         self.color = color
         self.states = states
@@ -36,6 +35,7 @@ class TerminalRenderer:
         return "\n".join(lines)
 
     def summary(self) -> str:
+        """Format arrival times, throughput and total travel cost."""
         stats = self.simulation.statistics()
         return (f"Total turns: {stats.turns}\n"
                 f"Moves per turn: {stats.moves_per_turn:.2f}\n"
@@ -43,15 +43,18 @@ class TerminalRenderer:
                 f"Total path cost: {stats.total_cost}")
 
     def _wrap(self, text: str, code: str | None) -> str:
+        """Apply an ANSI color code when coloring is enabled."""
         if not self.color or code is None:
             return text
         return f"\033[{code}m{text}{RESET}"
 
     def _zone_name(self, zone: Zone) -> str:
+        """Format a zone name using its configured terminal color."""
         code = ANSI_CODES.get(zone.color.lower()) if zone.color else None
         return self._wrap(zone.name, code)
 
     def _turn_line(self, turn: int) -> str:
+        """Format all drone movements during one turn in drone number order."""
         moves = []
         for number, zone, origin in self.simulation.movements(turn):
             target = self._zone_name(zone)

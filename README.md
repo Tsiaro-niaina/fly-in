@@ -22,10 +22,9 @@ The program:
   subject;
 - checks its own output with an independent validator before printing it;
 - shows the simulation in the terminal (colors, zone states, statistics)
-  and, optionally, in a Pygame window.
+  and, optionally, in a Ursina 2D viewer.
 
-The project is written in Python 3.10+, fully object-oriented, type-hinted
-(mypy) and flake8 clean. No graph library is used.
+The project is written in Python 3.10+, object-oriented and type-hinted. No graph library is used.
 
 ## Instructions
 
@@ -41,21 +40,20 @@ make install
 ```
 
 This creates `.venv/` and installs `requirements.txt` in it (flake8, mypy,
-pytest and `pygame-ce`). The other rules install it automatically if it is
+pytest and Ursina). The other rules install it automatically if it is
 missing, so `make run` is enough on a fresh clone. A virtual environment is
 used on purpose: recent Debian/Ubuntu refuse `pip install` outside of one
 (PEP 668, `externally-managed-environment`).
 
-`pygame-ce` is a maintained fork of Pygame with the same API (`import
-pygame`). It is used because the original `pygame` publishes no wheel for the
-newest Python versions.
+Python 3.12 is the tested setup for the complete graphical edition.
+The terminal simulation can also run directly with Python 3.10+.
 
 ### Running
 
 ```
 make run MAP=maps/medium/03_priority_puzzle.txt
 make run MAP=maps/hard/02_capacity_hell.txt ARGS="--states"
-make gui MAP=maps/hard/03_ultimate_challenge.txt
+make in_window MAP=maps/hard/03_ultimate_challenge.txt
 ```
 
 Or directly:
@@ -69,7 +67,7 @@ Or directly:
 | `--color auto` (default) | colors only when writing to a terminal, and never if `NO_COLOR` is set |
 | `--color always` / `never` | force colors on or off (`always` is useful with `less -R`) |
 | `--states` | after each turn, show how many drones are in each zone and in flight |
-| `--gui` | after printing the turns, open the Pygame window |
+| `--gui` | open the level selector and print each chosen schedule |
 
 The turns go to **stdout**, the statistics go to **stderr**. When the output
 is redirected (`> file`, pipes), it contains no color codes and follows the
@@ -80,7 +78,7 @@ subject format exactly.
 | Rule | Effect |
 |---|---|
 | `make debug MAP=...` | runs the program under `pdb` |
-| `make test` | runs the unit tests (`tests/`) |
+| `make test` | runs the unit tests (`test_*.py`) |
 | `make lint` | `flake8 .` and `mypy` with the flags required by the subject |
 | `make lint-strict` | `flake8 .` and `mypy --strict` |
 | `make clean` | removes `__pycache__`, `.mypy_cache`, `.pytest_cache` |
@@ -130,15 +128,15 @@ block each other (see `hard/02_capacity_hell`). The problem is really about
    table. Because every path is built against the table, the final schedule
    cannot contain a conflict or a deadlock: there is nothing to repair
    afterwards.
-4. **Priority zones.** The priority is a second criterion: the queue is
-   ordered by `(estimated arrival, -number of priority zones crossed)`. A
-   priority zone never makes a path slower, but between two paths arriving
-   at the same turn, the one crossing more priority zones is chosen.
+4. **Priority zones.** The priority is a second criterion: the queue orders states by estimated finish and then by actual arrival turn.
+   Every predecessor has a lower estimate or the same estimate and an earlier
+   turn. All candidates for a state are therefore known before it is expanded.
+   Its parent records the greatest number of priority visits for that state.
 5. **Termination.** A drone that waits at the start until all the previous
    drones are delivered can always walk the shortest path alone. So the
    search is bounded by `latest arrival so far + shortest distance`, and a
    path always exists inside that bound. No infinite loop is possible.
-6. **Independent validator.** `Validator` replays the printed lines using only
+6. **Independent validator.** `ScheduleValidator` replays the printed lines using only
    the map and the rules of the subject (it does not use the planner). A
    schedule that fails it is never printed.
 
@@ -169,21 +167,21 @@ can discuss them:
 
 ### Complexity
 
-Let `Z` be the number of zones, `C` the number of connections, `N` the number
-of drones and `T` the number of turns of the schedule.
+Let Z count zones, C connections, N drones and H the largest search deadline
+(last arrival already booked plus the shortest solo travel time). Assume
+average constant-time dictionary access. These bounds concern planning.
 
-- Static Dijkstra: `O((Z + C) log Z)`, done once.
-- One drone: at most `Z * T` states, and each time layer has `Z` waits and
-  `2C` moves, so `O((Z + C) * T * log(Z * T))` in the worst case. The
-  heuristic makes the real number of explored states much smaller.
-- All drones: `O(N * (Z + C) * T * log(Z * T))`. `T` grows with `N` when a
-  bottleneck limits the flow.
-- Caching: the heuristic is computed once and reused by every drone. Paths
-  are never recalculated: each drone is planned once, against a table that
-  is updated incrementally.
-- Memory: `O(N * T)` for the paths and the reservation table, plus `O(Z * T)`
-  for the dictionaries of one search, freed after each drone.
-- Measured: 500 drones on a small map with bottlenecks run in about 0.3 s.
+- Reverse Dijkstra runs once in O((Z+C) log(2+Z)) time on this simple graph.
+- Per drone there are at most Z(H+1) states and O((Z+C)(H+1)) transitions.
+  Waiting and crossing use at most two reservation lookups for a link.
+  Each state enters and leaves the heap once. Updating a better parent needs
+  no new heap entry because the state determines both queue priorities.
+- With S = Z(H+1), one search costs O((Z+C)(H+1) + S log(2+S)).
+  Multiply this bound by N and add the one-time Dijkstra cost for the fleet.
+- Peak planning memory is O(Z+C+S+N(H+1)), including all routes and bookings.
+- The previous queue could reopen a state for every improved priority count,
+  up to H+1 times. Its conservative time bound per search was
+  O((Z+C)(H+1)^2 log(2+S)). The new ordering removes these reopenings.
 
 ### Limits
 
@@ -208,27 +206,32 @@ map required the true optimum.
 - At the end, statistics are printed: total turns, moves per turn, average
   turns per drone and total path cost.
 
-### Pygame window (`--gui`)
+### 2D replay (`--gui`)
 
-- Zones are drawn at their `x, y` coordinates with their color. A red ring
-  marks restricted zones, a gold ring marks priority zones, a cross marks
-  blocked zones. The name and the type/capacity are written under each zone.
-- Connections show their capacity (`x2`), and the ones used during the current
-  turn are highlighted, so the flow of drones can be followed.
-- Drones are colored and numbered, and glide from one zone to the next. A
-  drone going to a restricted zone stops halfway on the connection at the end
-  of its first turn. Drones sharing a zone are spread so they do not overlap.
-- On dense maps the names would overlap, so they are hidden and shown in a
-  tooltip when the mouse is over a zone.
-- The top bar shows the turn, the delivered drones and the speed. The counter
-  in the end zone shows how many drones arrived.
-- Controls: `SPACE` play/pause, `LEFT`/`RIGHT` previous/next turn, `UP`/`DOWN`
-  speed, `R` restart, `Q` or `ESC` quit. The window can be resized.
-- If there is no display or Pygame is missing, a clear error is printed
-  (the terminal output has already been shown).
+Run `make in_window` or `.venv/bin/python main.py --gui` to open the home screen.
+Pick a difficulty and click a map to start. The Niveaux button or Escape
+returns to the selector within the same window. Passing a map path opens
+its difficulty first. External maps appear under Perso.
 
-Both views read the same simulation, so what is drawn is exactly what is
-printed.
+![Level selector](assets/home.jpg)
+
+The 2D replay places landing pads on a full-window pixel-art drone airfield.
+Landing pads reflect the color specified in each map definition. The menu
+and replay use the bundled DejaVu Sans Mono Bold font.
+Each numbered drone follows the same schedule as the terminal. Active links
+are darker and thicker. A drone crossing into a restricted zone is drawn
+halfway along the link at the first turn boundary. Hover over a pad for its
+zone type and occupancy limit.
+
+![Replay of Priority Puzzle](assets/replay.jpg)
+
+Space pauses or resumes. Left and right step one turn, and up and down change
+speed. Use the mouse wheel to zoom and WASD or ZQSD to pan. R restarts the
+replay and Escape returns to the level selector.
+
+The original airfield background was generated for Fly-in. The viewer
+alternates the two supplied drone PNGs by drone number. The DejaVu font
+license is included in `assets/fonts/DEJAVU-LICENSE.txt`.
 
 ## Example
 
@@ -315,16 +318,17 @@ the program never ends with a raw traceback.
 
 ```
 main.py               entry point, command line, error handling
-models.py             Zone, Connection, Graph, Position
+draft.py              Zone, Connection, DroneNetwork, DronePosition
 map_parser.py         MapParser and ParseError
 reservations.py       ReservationTable (zone / connection occupancy per turn)
-pathfinder.py         Pathfinder: Dijkstra heuristic and time-aware A*
+pathfinder.py         DroneRoutePlanner: Dijkstra heuristic and time-aware A*
 simulation.py         Simulation: plans all drones, output lines, statistics
-validator.py          Validator: replays the output against the rules
-terminal_renderer.py  colored terminal view
-gui_renderer.py       Pygame window
-tests/                unit tests (pytest)
-Makefile              install, run, gui, debug, test, clean, fclean, lint, lint-strict
+validator.py          ScheduleValidator: replays the output against the rules
+in_the_terminal.py    colored terminal view
+level_menu.py         graphical level selection and replay navigation
+in_the_window.py      Ursina 2D viewer
+test_*.py             unit tests (pytest)
+Makefile              install, run, in_window, debug, test, clean, lint
 ```
 
 ## Resources
@@ -341,7 +345,7 @@ Makefile              install, run, gui, debug, test, clean, fclean, lint, lint-
   environments): https://peps.python.org/
 - flake8 https://flake8.pycqa.org, mypy https://mypy.readthedocs.io,
   pytest https://docs.pytest.org
-- pygame-ce documentation: https://pyga.me/docs/
+- Ursina API reference: https://www.ursinaengine.org/api_reference
 
 ### Use of AI
 
@@ -356,7 +360,14 @@ An AI assistant (Claude) was used as a pair-programming and review tool:
   unit tests.
 - **Environment:** fixing the `externally-managed-environment` pip error
   with a virtual environment, and choosing `pygame-ce` for recent Python.
-- **Checks:** all generated code was run, linted (flake8, mypy and
-  `--strict`) and tested; the outputs of every provided map are replayed by
-  the independent validator; the Pygame rendering was checked on screenshots.
-  The code was then read and discussed to be explained during the review.
+
+Codex revised the time-aware A* queue ordering, added the equal-time
+priority regression test, clarified names and docstrings, and checked the
+complexity bounds. The revised planner was compared with an independent
+turn-by-turn calculation on 450 searches. All ten supplied maps were
+run through the command-line program and its independent schedule validator.
+
+To reproduce the project checks, run `make lint` and `make test`.
+Use `make in_window` for an interactive replay.
+
+Codex built the Ursina replay and tested its rendering offscreen.

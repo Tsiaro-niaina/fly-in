@@ -3,16 +3,18 @@ from pathlib import Path
 import pytest
 
 from map_parser import MapParser, ParseError
-from models import Graph, ZoneType
+from draft import DroneNetwork, ZoneType
 
 HEADER = "nb_drones: 2\nstart_hub: s 0 0\nend_hub: g 3 0\n"
 
 
-def parse(text: str) -> Graph:
+def parse(text: str) -> DroneNetwork:
+    """Parse the supplied map text with a fresh parser."""
     return MapParser().parse_text(text)
 
 
 def test_minimal_map() -> None:
+    """Check minimal map."""
     graph = parse(HEADER + "connection: s-g\n")
     assert graph.nb_drones == 2
     assert graph.start.name == "s"
@@ -22,6 +24,7 @@ def test_minimal_map() -> None:
 
 
 def test_metadata_and_defaults() -> None:
+    """Check metadata and defaults."""
     graph = parse(
         "# comment\n\nnb_drones: 3\n"
         "start_hub: s 0 0 [color=green max_drones=9]\n"
@@ -42,6 +45,7 @@ def test_metadata_and_defaults() -> None:
 
 
 def test_blocked_zone_is_not_a_neighbor() -> None:
+    """Check blocked zone is not a neighbor."""
     graph = parse(HEADER + "hub: x 1 0 [zone=blocked]\n"
                   "connection: s-x\nconnection: x-g\n")
     assert graph.neighbors(graph.start) == []
@@ -86,23 +90,27 @@ BAD_MAPS = [
 
 @pytest.mark.parametrize("text, expected", BAD_MAPS)
 def test_invalid_maps(text: str, expected: str) -> None:
+    """Check invalid maps."""
     with pytest.raises(ParseError) as err:
         parse(text)
     assert expected in str(err.value)
 
 
 def test_error_reports_line_number() -> None:
+    """Check error reports line number."""
     with pytest.raises(ParseError, match="line 4"):
         parse(HEADER + "hub: a-b 1 1\n")
 
 
 def test_ignored_capacity_on_start_and_end() -> None:
+    """Check ignored capacity on start and end."""
     graph = parse("nb_drones: 4\nstart_hub: s 0 0 [max_drones=0]\n"
                   "end_hub: g 1 0 [max_drones=abc]\nconnection: s-g\n")
     assert graph.start.max_drones == 4
 
 
 def test_parser_can_be_reused() -> None:
+    """Check parser can be reused."""
     parser = MapParser()
     parser.parse_text(HEADER + "connection: s-g\n")
     with pytest.raises(ParseError):
@@ -110,6 +118,7 @@ def test_parser_can_be_reused() -> None:
 
 
 def test_missing_and_unreadable_files(tmp_path: Path) -> None:
+    """Check missing and unreadable files."""
     with pytest.raises(ParseError, match="No such file"):
         MapParser().parse_file(str(tmp_path / "nope.txt"))
     with pytest.raises(ParseError):
@@ -125,5 +134,6 @@ MAPS = sorted(Path("maps").rglob("*.txt"))
 
 @pytest.mark.parametrize("path", MAPS, ids=lambda p: p.stem)
 def test_provided_maps(path: Path) -> None:
+    """Check provided maps."""
     graph = MapParser().parse_file(str(path))
     assert graph.end_is_reachable()

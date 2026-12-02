@@ -1,8 +1,8 @@
-"""Reads a map file and builds the Graph, with clear error messages."""
+"""Reads a map file and builds the DroneNetwork, with clear error messages."""
 
 import re
 
-from models import Connection, Graph, Zone, ZoneType
+from draft import Connection, DroneNetwork, Zone, ZoneType
 
 POSITIVE_INT = re.compile(r"[0-9]+")
 COORDINATE = re.compile(r"-?[0-9]+")
@@ -15,6 +15,7 @@ class ParseError(Exception):
     """Invalid map file. Carries the line number when there is one."""
 
     def __init__(self, message: str, line: int | None = None) -> None:
+        """Attach the source line to the error message when available."""
         if line is not None:
             message = f"line {line}: {message}"
         super().__init__(message)
@@ -24,9 +25,11 @@ class MapParser:
     """Parses one map. Zones must be declared before their connections."""
 
     def __init__(self) -> None:
+        """Prepare an empty parser for the first map."""
         self._reset()
 
     def _reset(self) -> None:
+        """Clear all declarations before reading a new map."""
         self._nb_drones: int | None = None
         self._zones: dict[str, Zone] = {}
         self._connections: list[Connection] = []
@@ -34,7 +37,8 @@ class MapParser:
         self._start: Zone | None = None
         self._end: Zone | None = None
 
-    def parse_file(self, path: str) -> Graph:
+    def parse_file(self, path: str) -> DroneNetwork:
+        """Read one UTF-8 map and report file errors as ParseError."""
         try:
             with open(path, encoding="utf-8") as file:
                 text = file.read()
@@ -45,7 +49,8 @@ class MapParser:
             raise ParseError(f"'{path}': {reason}")
         return self.parse_text(text)
 
-    def parse_text(self, text: str) -> Graph:
+    def parse_text(self, text: str) -> DroneNetwork:
+        """Build a fresh network from map declarations in source order."""
         self._reset()
         for number, raw in enumerate(text.splitlines(), start=1):
             line = raw.split("#", 1)[0].strip()
@@ -54,6 +59,9 @@ class MapParser:
         return self._build()
 
     def _parse_line(self, line: str, number: int) -> None:
+        """Dispatch a numbered declaration after checking the required
+        header.
+        """
         keyword, colon, rest = line.partition(":")
         keyword = keyword.strip()
         rest = rest.strip()
@@ -73,6 +81,7 @@ class MapParser:
             raise ParseError(f"unknown keyword '{keyword}'", number)
 
     def _parse_zone(self, keyword: str, rest: str, number: int) -> None:
+        """Read a zone declaration and register its type, capacity and role."""
         head, meta = self._split_metadata(rest, number)
         parts = head.split()
         if len(parts) != 3:
@@ -104,7 +113,6 @@ class MapParser:
         elif is_hub:
             capacity = 1
         else:
-            # start and end have no limit, max_drones is ignored there
             capacity = self._nb_drones or 1
 
         zone = Zone(name, int(raw_x), int(raw_y), zone_type,
@@ -120,6 +128,9 @@ class MapParser:
         self._zones[name] = zone
 
     def _parse_connection(self, rest: str, number: int) -> None:
+        """Register a unique bidirectional connection between declared
+        zones.
+        """
         head, meta = self._split_metadata(rest, number)
         names = head.split("-")
         if len(head.split()) != 1 or len(names) != 2 or not all(names):
@@ -170,22 +181,27 @@ class MapParser:
 
     def _check_keys(self, meta: dict[str, str], allowed: set[str],
                     what: str, number: int) -> None:
+        """Reject metadata keys unsupported by this declaration."""
         for key in meta:
             if key not in allowed:
                 raise ParseError(f"unknown {what} metadata '{key}'", number)
 
     def _positive(self, value: str, what: str, number: int) -> int:
+        """Convert a decimal field to a positive integer or raise
+        ParseError.
+        """
         if not POSITIVE_INT.fullmatch(value) or int(value) == 0:
             raise ParseError(
                 f"{what} must be a positive integer, got '{value}'", number)
         return int(value)
 
-    def _build(self) -> Graph:
+    def _build(self) -> DroneNetwork:
+        """Return the network once the drone count and both endpoints exist."""
         if self._nb_drones is None:
             raise ParseError("empty file: 'nb_drones' is missing")
         if self._start is None:
             raise ParseError("no start_hub defined")
         if self._end is None:
             raise ParseError("no end_hub defined")
-        return Graph(self._nb_drones, self._zones, self._connections,
-                     self._start, self._end)
+        return DroneNetwork(self._nb_drones, self._zones, self._connections,
+                            self._start, self._end)

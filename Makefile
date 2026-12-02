@@ -2,10 +2,10 @@ VENV = .venv
 PYTHON = $(VENV)/bin/python
 STAMP = $(VENV)/.installed
 MAIN = main.py
-MAP ?= maps/hard/03_ultimate_challenge.txt
+DEFAULT_MAP = maps/hard/03_ultimate_challenge.txt
 ARGS ?=
 
-.PHONY: install run gui debug clean fclean lint lint-strict test
+.PHONY: install run gui in_window debug clean fclean lint lint-strict test
 
 $(STAMP): requirements.txt
 	python3 -m venv $(VENV)
@@ -15,13 +15,15 @@ $(STAMP): requirements.txt
 install: $(STAMP)
 
 run: $(STAMP)
-	@$(PYTHON) $(MAIN) $(MAP) $(ARGS)
+	@$(PYTHON) $(MAIN) $(or $(MAP),$(DEFAULT_MAP)) $(ARGS)
 
-gui: $(STAMP)
+gui: in_window
+
+in_window: $(STAMP)
 	@$(PYTHON) $(MAIN) $(MAP) --gui $(ARGS)
 
 debug: $(STAMP)
-	@$(PYTHON) -m pdb $(MAIN) $(MAP) $(ARGS)
+	@$(PYTHON) -m pdb $(MAIN) $(or $(MAP),$(DEFAULT_MAP)) $(ARGS)
 
 test: $(STAMP)
 	@$(PYTHON) -m pytest

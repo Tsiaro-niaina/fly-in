@@ -3,12 +3,13 @@ from pathlib import Path
 import pytest
 
 from map_parser import MapParser
-from models import Graph
+from draft import DroneNetwork
 from simulation import Simulation, SimulationError
-from validator import ValidationError, Validator
+from validator import ValidationError, ScheduleValidator
 
 
-def solve(text: str) -> tuple[Graph, list[str]]:
+def solve(text: str) -> tuple[DroneNetwork, list[str]]:
+    """Return the parsed graph and its scheduled movement lines."""
     graph = MapParser().parse_text(text)
     simulation = Simulation(graph)
     simulation.run()
@@ -16,6 +17,7 @@ def solve(text: str) -> tuple[Graph, list[str]]:
 
 
 def test_linear_path() -> None:
+    """Check linear path."""
     _, lines = solve(
         "nb_drones: 2\nstart_hub: s 0 0\nhub: a 1 0\nhub: b 2 0\n"
         "end_hub: g 3 0\nconnection: s-a\nconnection: a-b\n"
@@ -24,6 +26,7 @@ def test_linear_path() -> None:
 
 
 def test_restricted_zone_takes_two_turns() -> None:
+    """Check restricted zone takes two turns."""
     _, lines = solve(
         "nb_drones: 1\nstart_hub: s 0 0\nhub: r 1 0 [zone=restricted]\n"
         "end_hub: g 2 0\nconnection: s-r\nconnection: r-g\n")
@@ -31,6 +34,7 @@ def test_restricted_zone_takes_two_turns() -> None:
 
 
 def test_blocked_zone_is_avoided() -> None:
+    """Check blocked zone is avoided."""
     _, lines = solve(
         "nb_drones: 1\nstart_hub: s 0 0\nhub: x 1 0 [zone=blocked]\n"
         "hub: a 1 1\nhub: b 2 1\nend_hub: g 3 0\n"
@@ -40,6 +44,7 @@ def test_blocked_zone_is_avoided() -> None:
 
 
 def test_priority_zone_wins_a_tie() -> None:
+    """Check priority zone wins a tie."""
     _, lines = solve(
         "nb_drones: 1\nstart_hub: s 0 0\nhub: n 1 0\n"
         "hub: p 1 1 [zone=priority]\nend_hub: g 2 0\n"
@@ -49,6 +54,7 @@ def test_priority_zone_wins_a_tie() -> None:
 
 
 def test_drones_share_a_narrow_link_in_turns() -> None:
+    """Check drones share a narrow link in turns."""
     _, lines = solve(
         "nb_drones: 3\nstart_hub: s 0 0\nhub: a 1 0 [max_drones=3]\n"
         "end_hub: g 2 0\nconnection: s-a\nconnection: a-g\n")
@@ -56,6 +62,7 @@ def test_drones_share_a_narrow_link_in_turns() -> None:
 
 
 def test_unreachable_end() -> None:
+    """Check unreachable end."""
     graph = MapParser().parse_text(
         "nb_drones: 1\nstart_hub: s 0 0\nhub: a 1 0\nend_hub: g 2 0\n"
         "connection: s-a\n")
@@ -88,20 +95,21 @@ BAD_OUTPUTS = [
 
 @pytest.mark.parametrize("lines, expected", BAD_OUTPUTS)
 def test_validator_rejects(lines: list[str], expected: str) -> None:
+    """Check validator rejects."""
     graph = MapParser().parse_text(GRAPH)
     with pytest.raises(ValidationError, match=expected):
-        Validator(graph).check(lines)
+        ScheduleValidator(graph).check(lines)
 
 
 def test_validator_link_capacity() -> None:
+    """Check validator link capacity."""
     graph = MapParser().parse_text(
         "nb_drones: 2\nstart_hub: s 0 0\nend_hub: g 1 0\n"
         "connection: s-g\n")
     with pytest.raises(ValidationError, match="carries 2 drones"):
-        Validator(graph).check(["D1-g D2-g"])
+        ScheduleValidator(graph).check(["D1-g D2-g"])
 
 
-# turns obtained must stay under the targets of the subject
 TARGETS = {
     "01_linear_path": 6, "02_simple_fork": 8, "03_basic_capacity": 6,
     "01_dead_end_trap": 12, "02_circular_loop": 15,
@@ -114,6 +122,20 @@ MAPS = sorted(Path("maps").rglob("*.txt"))
 
 @pytest.mark.parametrize("path", MAPS, ids=lambda p: p.stem)
 def test_provided_maps(path: Path) -> None:
+    """Check provided maps."""
     graph, lines = solve(path.read_text())
-    Validator(graph).check(lines)
+    ScheduleValidator(graph).check(lines)
     assert len(lines) <= TARGETS[path.stem]
+
+
+def test_late_priority_visits_on_equal_length_routes() -> None:
+    """Check late priority visits on equal length routes."""
+    _, lines = solve(
+        "nb_drones: 1\nstart_hub: s 0 0\nend_hub: g 4 0\n"
+        "hub: p 1 0 [zone=priority]\nhub: a 2 0\nhub: b 3 0\n"
+        "hub: n 1 1\nhub: q 2 1 [zone=priority]\n"
+        "hub: r 3 1 [zone=priority]\n"
+        "connection: s-p\nconnection: p-a\nconnection: a-b\n"
+        "connection: b-g\nconnection: s-n\nconnection: n-q\n"
+        "connection: q-r\nconnection: r-g\n")
+    assert lines == ["D1-n", "D1-q", "D1-r", "D1-g"]
