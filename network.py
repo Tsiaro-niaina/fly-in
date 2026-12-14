@@ -1,12 +1,12 @@
 """Data model of the drone network: zones, connections and the graph."""
 
-from collections import deque
 from enum import Enum
 from typing import NamedTuple
 
 
 class ZoneType(Enum):
     """Define the movement rules available for a map zone."""
+
     NORMAL = "normal"
     BLOCKED = "blocked"
     RESTRICTED = "restricted"
@@ -112,17 +112,3 @@ class DroneNetwork:
             if not target.is_blocked:
                 result.append((target, link))
         return result
-
-    def end_is_reachable(self) -> bool:
-        """Tell whether at least one valid path leads from start to end."""
-        seen = {self.start.name}
-        queue = deque([self.start])
-        while queue:
-            zone = queue.popleft()
-            if zone is self.end:
-                return True
-            for target, _ in self.neighbors(zone):
-                if target.name not in seen:
-                    seen.add(target.name)
-                    queue.append(target)
-        return False

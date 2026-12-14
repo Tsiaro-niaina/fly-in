@@ -4,11 +4,11 @@ import heapq
 from collections.abc import Iterator
 from itertools import count
 
-from draft import Connection, DroneNetwork, DronePosition, Zone, ZoneType
+from network import Connection, DroneNetwork, DronePosition, Zone, ZoneType
 from reservations import ReservationTable
 
 State = tuple[Zone, int]
-Move = tuple[Zone, int, Connection | None, int]
+Move = tuple[Zone, int, Connection | None]
 
 
 class DroneRoutePlanner:
@@ -17,18 +17,22 @@ class DroneRoutePlanner:
     The heuristic is the shortest travel time to the end zone when
     nobody else is on the map. It never overestimates, so the first time
     the end zone is popped from the queue its turn is the earliest
-    possible. Among paths arriving at the same turn, the one crossing
-    the most priority zones wins.
+    possible. Among paths arriving at the same turn, the one leaving the
+    start zone the latest wins, then the one crossing the most priority
+    zones.
     """
 
     def __init__(self, graph: DroneNetwork,
                  reservations: ReservationTable) -> None:
-        """Compute solo travel times and retain the fleet's reservation
-        table.
-        """
+        """Compute solo travel times and store the fleet reservations."""
         self.graph = graph
         self.reservations = reservations
         self._remaining_turns = self._distances_to_end()
+
+    @property
+    def end_is_reachable(self) -> bool:
+        """Tell whether at least one valid path leads from start to end."""
+        return self.graph.start in self._remaining_turns
 
     @property
     def start_distance(self) -> int:
@@ -57,10 +61,10 @@ class DroneRoutePlanner:
     def find(self, limit: int) -> list[DronePosition] | None:
         """Best path arriving no later than turn limit, or None."""
         start = self.graph.start
-        if self.start_distance > limit:
+        if not self.end_is_reachable or self.start_distance > limit:
             return None
 
-        priority_visits = {(start, 0): 0}
+        scores = {(start, 0): (0, 0)}
         parent: dict[State, tuple[State, Connection | None]] = {}
         insertion_order = count()
         queue = [(self.start_distance, 0, next(insertion_order), start)]
@@ -70,19 +74,23 @@ class DroneRoutePlanner:
             if zone is self.graph.end:
                 return self._build_path(current, parent)
 
-            current_visits = priority_visits[current]
-            for target, arrival, link, gain in self._moves(zone, turn, limit):
+            start_wait, priority = scores[current]
+            for target, arrival, link in self._moves(zone, turn, limit):
                 estimated_finish = arrival + self._remaining_turns[target]
                 if estimated_finish > limit:
                     continue
                 state = (target, arrival)
-                visits = current_visits + gain
-                if state not in priority_visits:
+                wait = link is None and zone is start
+                closer = self._remaining_turns[target] < (
+                    self._remaining_turns[zone])
+                preferred = closer and target.zone_type is ZoneType.PRIORITY
+                score = (start_wait + wait, priority + preferred)
+                if state not in scores:
                     heapq.heappush(queue, (estimated_finish, arrival,
                                            next(insertion_order), target))
-                elif visits <= priority_visits[state]:
+                elif score <= scores[state]:
                     continue
-                priority_visits[state] = visits
+                scores[state] = score
                 parent[state] = (current, link)
         return None
 
@@ -92,20 +100,16 @@ class DroneRoutePlanner:
         if next_turn > limit:
             return
         if self.reservations.zone_free(zone, next_turn):
-            yield zone, next_turn, None, 0
+            yield zone, next_turn, None
         for target, link in self.graph.neighbors(zone):
             arrival = turn + target.cost
             if arrival > limit or target not in self._remaining_turns:
                 continue
             if not self.reservations.link_free(link, next_turn):
                 continue
-            if arrival > next_turn and not self.reservations.link_free(
-                    link, arrival):
-                continue
             if not self.reservations.zone_free(target, arrival):
                 continue
-            gain = 1 if target.zone_type is ZoneType.PRIORITY else 0
-            yield target, arrival, link, gain
+            yield target, arrival, link
 
     def _build_path(
             self, goal: State,

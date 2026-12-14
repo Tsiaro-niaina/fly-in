@@ -2,10 +2,10 @@
 
 import re
 
-from draft import Connection, DroneNetwork, Zone, ZoneType
+from network import Connection, DroneNetwork, Zone, ZoneType
 
 POSITIVE_INT = re.compile(r"[0-9]+")
-COORDINATE = re.compile(r"-?[0-9]+")
+COORDINATE = re.compile(r"[+-]?[0-9]+")
 
 ZONE_KEYS = {"zone", "color", "max_drones"}
 LINK_KEYS = {"max_link_capacity"}
@@ -59,9 +59,7 @@ class MapParser:
         return self._build()
 
     def _parse_line(self, line: str, number: int) -> None:
-        """Dispatch a numbered declaration after checking the required
-        header.
-        """
+        """Check the header and dispatch the numbered declaration."""
         keyword, colon, rest = line.partition(":")
         keyword = keyword.strip()
         rest = rest.strip()
@@ -91,10 +89,12 @@ class MapParser:
             raise ParseError(f"zone name '{name}' contains a dash", number)
         if name in self._zones:
             raise ParseError(f"zone '{name}' is defined twice", number)
+        coordinates = []
         for raw in (raw_x, raw_y):
             if not COORDINATE.fullmatch(raw):
                 raise ParseError(
                     f"coordinates must be integers, got '{raw}'", number)
+            coordinates.append(self._integer(raw, "coordinate", number))
         self._check_keys(meta, ZONE_KEYS, "zone", number)
 
         type_name = meta.get("zone", "normal")
@@ -115,7 +115,7 @@ class MapParser:
         else:
             capacity = self._nb_drones or 1
 
-        zone = Zone(name, int(raw_x), int(raw_y), zone_type,
+        zone = Zone(name, coordinates[0], coordinates[1], zone_type,
                     meta.get("color"), capacity)
         if keyword == "start_hub":
             if self._start is not None:
@@ -128,9 +128,7 @@ class MapParser:
         self._zones[name] = zone
 
     def _parse_connection(self, rest: str, number: int) -> None:
-        """Register a unique bidirectional connection between declared
-        zones.
-        """
+        """Register a unique two-way link between declared zones."""
         head, meta = self._split_metadata(rest, number)
         names = head.split("-")
         if len(head.split()) != 1 or len(names) != 2 or not all(names):
@@ -187,13 +185,19 @@ class MapParser:
                 raise ParseError(f"unknown {what} metadata '{key}'", number)
 
     def _positive(self, value: str, what: str, number: int) -> int:
-        """Convert a decimal field to a positive integer or raise
-        ParseError.
-        """
-        if not POSITIVE_INT.fullmatch(value) or int(value) == 0:
+        """Parse a positive decimal integer or raise ParseError."""
+        if not POSITIVE_INT.fullmatch(value) or not value.strip("0"):
             raise ParseError(
                 f"{what} must be a positive integer, got '{value}'", number)
-        return int(value)
+        return self._integer(value, what, number)
+
+    @staticmethod
+    def _integer(value: str, what: str, number: int) -> int:
+        """Report integer conversion limits at the declaration line."""
+        try:
+            return int(value)
+        except ValueError as err:
+            raise ParseError(f"{what} has too many digits", number) from err
 
     def _build(self) -> DroneNetwork:
         """Return the network once the drone count and both endpoints exist."""

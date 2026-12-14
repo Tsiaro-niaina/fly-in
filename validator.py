@@ -2,7 +2,7 @@
 
 import re
 
-from draft import Connection, DroneNetwork, Zone
+from network import Connection, DroneNetwork, Zone
 
 MOVE = re.compile(r"D([0-9]+)-(.+)")
 
@@ -25,7 +25,7 @@ class ScheduleValidator:
         drone_zones: dict[int, Zone] = {
             number: self.graph.start for number in range(1, drone_count + 1)
         }
-        flying: dict[int, tuple[Connection, Zone]] = {}
+        flying: dict[int, Zone] = {}
         delivered: set[int] = set()
 
         for turn, line in enumerate(lines, start=1):
@@ -45,7 +45,7 @@ class ScheduleValidator:
                         f"turn {turn}: D{number} is already delivered")
                 moved.add(number)
                 if number in flying:
-                    link, target = flying.pop(number)
+                    target = flying.pop(number)
                     if rest != target.name:
                         raise ValidationError(
                             f"turn {turn}: D{number} must arrive at "
@@ -53,7 +53,7 @@ class ScheduleValidator:
                     drone_zones[number] = target
                 else:
                     link = self._step(number, rest, drone_zones, flying, turn)
-                crossings[link] = crossings.get(link, 0) + 1
+                    crossings[link] = crossings.get(link, 0) + 1
                 if drone_zones.get(number) is self.graph.end:
                     delivered.add(number)
                     del drone_zones[number]
@@ -70,19 +70,20 @@ class ScheduleValidator:
             )
 
     def _read(self, token: str, turn: int) -> tuple[int, str]:
-        """Read a movement token and return its drone number and destination
-        text.
-        """
+        """Extract the drone number and destination from a movement token."""
         match = MOVE.fullmatch(token)
         if match is None:
             raise ValidationError(f"turn {turn}: bad move '{token}'")
-        number = int(match.group(1))
+        try:
+            number = int(match.group(1))
+        except ValueError as err:
+            raise ValidationError(f"turn {turn}: invalid drone ID") from err
         if not 1 <= number <= self.graph.nb_drones:
             raise ValidationError(f"turn {turn}: unknown drone in '{token}'")
         return number, match.group(2)
 
     def _step(self, number: int, rest: str, drone_zones: dict[int, Zone],
-              flying: dict[int, tuple[Connection, Zone]],
+              flying: dict[int, Zone],
               turn: int) -> Connection:
         """Apply a move of a drone standing in a zone, return the link."""
         origin = drone_zones[number]
@@ -104,14 +105,12 @@ class ScheduleValidator:
         if target.cost != 2:
             raise ValidationError(
                 f"turn {turn}: {target.name} is not a restricted zone")
-        flying[number] = (link, target)
+        flying[number] = target
         del drone_zones[number]
         return link
 
     def _zone(self, name: str, turn: int) -> Zone:
-        """Look up a traversable zone or raise a turn-specific validation
-        error.
-        """
+        """Find a traversable zone or raise ValidationError for this turn."""
         zone = self.graph.zones.get(name)
         if zone is None:
             raise ValidationError(f"turn {turn}: unknown zone '{name}'")
@@ -130,7 +129,7 @@ class ScheduleValidator:
     def _check_capacities(self, drone_zones: dict[int, Zone],
                           crossings: dict[Connection, int],
                           turn: int) -> None:
-        """Check end-of-turn occupancy and crossings in both directions."""
+        """Check zone occupancy and crossings started in both directions."""
         count: dict[Zone, int] = {}
         for zone in drone_zones.values():
             count[zone] = count.get(zone, 0) + 1

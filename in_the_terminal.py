@@ -1,6 +1,6 @@
 """Colored terminal view of a finished simulation."""
 
-from draft import Zone
+from network import Zone
 from simulation import Simulation
 
 ANSI_CODES = {
@@ -26,7 +26,7 @@ class TerminalRenderer:
         self.states = states
 
     def render(self) -> str:
-        """The turn lines, each followed by the zone states if asked."""
+        """Return movement lines and any requested zone states."""
         lines = []
         for turn in range(1, self.simulation.turns + 1):
             lines.append(self._turn_line(turn))
@@ -55,21 +55,14 @@ class TerminalRenderer:
 
     def _turn_line(self, turn: int) -> str:
         """Format all drone movements during one turn in drone number order."""
-        moves = []
-        for number, zone, origin in self.simulation.movements(turn):
-            target = self._zone_name(zone)
-            if origin is not None:
-                target = f"{self._zone_name(origin)}-{target}"
-            moves.append(f"D{number}-{target}")
-        return " ".join(moves)
+        return self.simulation.turn_line(turn, self._zone_name)
 
     def _state_line(self, turn: int) -> str:
         """Who is where at the end of the turn (empty zones are omitted)."""
         graph = self.simulation.graph
         counts: dict[Zone, int] = {}
         flying = 0
-        for path in self.simulation.paths:
-            position = path[min(turn, len(path) - 1)]
+        for position in self.simulation.positions(turn):
             if position.flying:
                 flying += 1
             else:
