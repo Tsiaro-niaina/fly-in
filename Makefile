@@ -1,3 +1,4 @@
+BASE_PYTHON ?= python3
 VENV = .venv
 PYTHON = $(VENV)/bin/python
 STAMP = $(VENV)/.installed
@@ -8,7 +9,7 @@ ARGS ?=
 .PHONY: install run gui in_window debug clean fclean lint lint-strict test
 
 $(STAMP): requirements.txt
-	@python3 -m venv $(VENV)
+	@$(BASE_PYTHON) -m venv $(VENV)
 	@$(PYTHON) -m pip install -r requirements.txt
 	@touch $(STAMP)
 
@@ -20,7 +21,7 @@ run: $(STAMP)
 gui: in_window
 
 in_window: $(STAMP)
-	@$(PYTHON) $(MAIN) $(MAP) --gui $(ARGS)
+	@$(PYTHON) $(MAIN) $(or $(MAP),$(DEFAULT_MAP)) --gui $(ARGS)
 
 debug: $(STAMP)
 	@$(PYTHON) -m pdb $(MAIN) $(or $(MAP),$(DEFAULT_MAP)) $(ARGS)
