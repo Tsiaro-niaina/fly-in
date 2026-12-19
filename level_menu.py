@@ -51,7 +51,9 @@ class LevelMenu:
 
     def run(self) -> None:
         """Open the home screen and keep the same window for every level."""
+        u.application.print_info = False
         app = u.Ursina(title='Fly-in', borderless=False,
+                       size=(1152, 720), fullscreen=False,
                        development_mode=False, editor_ui_enabled=False)
         controls = u.Entity(eternal=True)
         controls.input = self.input

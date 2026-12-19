@@ -92,7 +92,7 @@ class Cli:
         try:
             from level_menu import LevelMenu
         except ImportError:
-            print("Error: install the viewer dependencies with 'make install'",
+            print("Error: run 'make install-gui'",
                   file=sys.stderr)
             return 1
         try:

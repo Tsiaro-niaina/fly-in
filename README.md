@@ -1,142 +1,107 @@
+*This project has been created as part of the 42 curriculum by rmandimb.*
+
 # Fly-in
 
 ## Description
 
-Fly-in routes a fleet of drones from a start zone to an end zone through a
-network of zones, in as few simulation turns as possible. Zones have a type
-(`normal`, `blocked`, `restricted`, `priority`), an optional color and a
-capacity (`max_drones`). Connections have their own capacity
-(`max_link_capacity`). Drones move simultaneously, so the program has to
-spread them over several paths, make them wait when needed and never exceed a
-capacity.
-
-The program parses and validates the map, plans every drone with a time-aware
-A*, checks its own schedule with an independent validator, prints one line per
-turn in the subject format and shows the simulation in the terminal and,
-optionally, in a Ursina 2D viewer. It is written in Python 3.10+,
-object-oriented and type-hinted, with no graph library.
+Fly-in routes multiple drones through a network of zones while minimizing
+simulation turns and respecting zone and connection capacities, blocked zones,
+restricted transit times and priority zones. It uses cooperative A*,
+an independent schedule validator and terminal/2D visualization. The project
+is object-oriented, type-hinted and uses no external graph library.
 
 ## Instructions
 
-Requirements are Python 3.10+ (3.12 for the 2D viewer) and `make`.
+Use Python 3.11. The terminal also works
+without dependencies on Python 3.10+. Installation requires package access;
+the GUI requires OpenGL and a graphical session.
 
+```bash
+make install                          # Install pinned dependencies in .venv
+make run MAP=maps/easy/02_simple_fork.txt
+make gui                              # Open the level selector
+make gui MAP=maps/hard/03_ultimate_challenge.txt
 ```
-make install                  # creates .venv/ and installs requirements.txt
-make run MAP=maps/medium/03_priority_puzzle.txt ARGS="--states"
-make in_window MAP=maps/hard/03_ultimate_challenge.txt
-```
 
-Or directly with `.venv/bin/python main.py <map_file> [options]`.
+Alternatively, run `python3 main.py <map_file> [options]` in terminal mode or
+`.venv/bin/python main.py --gui` for the viewer.
 
-| Option | Effect |
-|---|---|
-| `--color auto\|always\|never` | `auto` (default) colors only in a terminal and never if `NO_COLOR` is set |
-| `--states` | after each turn, show the drones in each zone and in flight |
-| `--gui` | open the level selector and print each chosen schedule |
+- `--color auto|always|never` controls ANSI colors (default: auto).
+- `--states` shows zone occupancy and drones in transit after each turn.
+- `make check` validates all bundled maps without third-party packages.
+- `make test`, `make lint` and `make lint-strict` run the tests and checks.
+- `make debug` starts pdb; `make clean` removes caches; `make fclean` also removes the venv.
 
-The turns go to **stdout** and the statistics to **stderr**, so a redirected
-output has no color codes and follows the subject format exactly. The other
-rules are `make debug` (pdb), `make test`, `make lint`, `make lint-strict`,
-`make clean` and `make fclean`.
-
-Comments start with `#`. Zone metadata is `zone`, `color` and `max_drones`,
-connection metadata is `max_link_capacity`. The parser stops at the first
-error with `line N: cause`. An unreadable file or an unreachable end zone
-also gives a clear message and a non-zero exit code, and `main.py` catches
-any unexpected exception, so there is never a raw traceback.
+By default, turns go to stdout and statistics to stderr in terminal mode.
+Invalid maps produce a clear error with the line number when applicable and
+a non-zero exit status.
 
 ## Algorithm choices and implementation strategy
 
-With a classic A*, every drone takes "the best path" and they block each other
-on shared capacities (see `hard/02_capacity_hell`). The real problem is time:
-a zone that is full at turn 5 may be free at turn 6. The planner is therefore
-a cooperative A* with a reservation table.
+A* over zones alone cannot account for congestion: a full zone may become
+available on the next turn. Fly-in therefore uses **cooperative space-time A***
+with a reservation table.
 
-- **Heuristic.** A reverse Dijkstra from the end zone gives each zone's solo
-  travel time (2 for a restricted zone, 1 otherwise, blocked zones ignored).
-  It is computed once and never overestimates, since congestion can only
-  lengthen a trip. A start zone missing from its result means the end is
-  unreachable.
-- **Space-time search.** A state is `(zone, turn)`. A drone waits (`turn + 1`)
-  or moves to a neighbour (`turn + 1`, or `turn + 2` for a restricted zone) if
-  the `ReservationTable` has room on the connection at departure and in the
-  zone on arrival.
-- **One drone after the other.** Each drone takes the fastest path left by the
-  previous ones, which are then booked. The schedule is conflict-free by
-  construction, so nothing has to be repaired afterwards.
-- **Tie-breaks.** On equal arrival turns, a drone prefers leaving the start
-  the latest (waiting at the start blocks nobody, waiting in a limited zone
-  does), then crossing the most priority zones. A priority zone only counts if
-  the step gets closer to the end, so going back and forth earns nothing.
-  States are ordered by estimated finish, then arrival turn, so the best score
-  of a state is final when it is popped.
-- **Termination.** A drone that waits for all the previous ones to be
-  delivered can walk the shortest path alone. The search is bounded by
-  `latest arrival so far + shortest distance`, and a path always exists.
-- **Validation.** `ScheduleValidator` replays the printed lines using only the
-  map and the subject rules, never the planner. A failing schedule is not
-  printed.
+- **Heuristic:** reverse Dijkstra computes each zone's shortest solo travel
+  time to the goal once, ignoring congestion and blocked zones. Entering a
+  restricted zone costs two turns; other moves cost one. The heuristic is
+  admissible because reservations can only increase travel time.
+- **Search:** each state is `(zone, turn)`, with priority `g + h`, where
+  `g` is elapsed time and `h` is the solo distance. A drone may wait or move
+  if the link and destination have available capacity at the relevant turns.
+- **Coordination:** drones are planned sequentially. Each completed route is
+  reserved so subsequent drones avoid conflicts while moving simultaneously
+  during the replay.
+- **Tie-breaks:** for equal arrival times, prefer waiting at the start, then
+  visiting more priority zones on moves that reduce the remaining distance.
+- **Termination:** the search deadline is the latest reserved arrival plus the
+  shortest solo trip. On a reachable map, a drone can always wait at the start
+  until earlier drones finish.
+- **Validation:** an independent validator replays the output against the
+  movement rules before any schedule is printed.
 
-The subject leaves a few points open, these are the choices made:
+Zone capacity is checked after simultaneous departures. Link capacity counts
+crossings started on the same turn in either direction. Restricted moves
+occupy two turns, with `D1-origin-destination` printed before
+`D1-destination`; waiting on a connection is forbidden. Start and end zones
+have unlimited capacity.
 
-- **Zone capacity** is counted at the end of each turn, and a drone leaving a
-  zone frees its place for that same turn.
-- **Connection capacity** counts the crossings that start on the same turn, in
-  either direction.
-- **Restricted zones.** The drone leaves at turn `t`, is on the connection at
-  the end of `t` (printed `D1-origin-destination`) and arrives at `t + 1`
-  (printed `D1-destination`). It cannot wait on the connection.
-- **Start and end** ignore `max_drones`.
+**Complexity:** for Z zones, C connections, N drones and search horizon H,
+reverse Dijkstra costs O((Z+C) log Z). Each A* search explores at most
+S = Z(H+1) states, costing O((Z+C)(H+1) + S log S).
+Fleet time is N such searches; memory is O(Z+C+S+N(H+1)).
 
-**Complexity.** Let Z be the zones, C the connections, N the drones, H the
-search deadline (latest booked arrival plus the shortest solo trip) and
-S = Z(H+1) the states of one search. The Dijkstra runs once, in
-O((Z+C) log Z), and is the only thing cached, since each path is computed once
-and never recalculated. One drone costs O((Z+C)(H+1) + S log S) and the fleet
-is N such searches. Memory is O(Z + C + S + N(H+1)). The heuristic prunes most
-states whose estimated arrival exceeds the deadline.
+**Limitation:** sequential planning guarantees a valid schedule on reachable
+maps, but does not guarantee the globally optimal makespan. A time-expanded
+flow network would be an alternative for global optimization.
 
-**Limits.** Planning drone after drone is fast and always valid, but it does
-not guarantee the minimum number of turns on every map: the first drones take
-the best paths and the last ones adapt. On the provided maps it meets every
-reference target. A flow on a time-expanded graph would be the next step if a
-map required the true optimum.
+**Structure:** `main.py` calls the parser, network, simulation and validator.
+`pathfinder.py` implements A*, `reservations.py` manages capacities, and both
+renderers replay the same simulation data.
 
 ## Visual representation
 
-**Terminal.** Each zone name is colored with the `color` of the map (a table
-maps common color words to ANSI codes, an unknown word stays uncolored), and a
-drone flying to a restricted zone colors both ends of its connection. With
-`--states`, each turn is followed by the occupancy of every non-empty zone
-(`slow:2/2`) and the drones in flight, and a full zone is shown in red, so
-bottlenecks are visible at a glance. The statistics (total turns, moves per
-turn, average turns per drone, total path cost) are printed at the end.
+- **Terminal:** ANSI zone colors and optional occupancy/transit details make
+  bottlenecks visible. Statistics report total turns, moves per turn, average
+  drone travel time and total path cost.
+- **2D viewer:** the airfield displays colored landing pads, numbered drones,
+  active links and restricted transit positions. Hovering over a pad reveals
+  its type and capacity, while playback controls help inspect waits and conflicts.
 
-**2D replay.** `make in_window` opens a level selector (Left/Right for the
-difficulty, Up/Down for the map, Enter or mouse to launch, F11 for fullscreen,
-Escape to quit). A map path given on the command line opens its difficulty
-first, and external maps appear under Perso.
+Menu controls: Left/Right (difficulty), Up/Down (map), Enter/click (launch).
+Replay controls: Space (pause), Left/Right (step), Up/Down (speed), wheel
+(zoom), WASD/ZQSD (pan), R (restart), Niveaux (menu). F11 toggles fullscreen;
+Escape quits.
 
-![Level selector](assets/home.jpg)
+[Level selector](assets/home.jpg)
 
-The replay draws the network over a pixel-art airfield. Landing pads take the
-color of their zone, numbered drones follow exactly the terminal schedule,
-active links are darker and thicker, and a drone entering a restricted zone is
-drawn halfway along the link. Hovering a pad shows its zone type and capacity.
-Space pauses, Left/Right step one turn (which shows why a drone waits), Up/Down
-change the speed, the mouse wheel zooms, WASD or ZQSD pan, R restarts and the
-Niveaux button returns to the selector.
-
-![Replay of Priority Puzzle](assets/replay.jpg)
-
-The airfield background was generated for Fly-in, and the license of the
-bundled DejaVu Sans Mono Bold font is in `assets/fonts/DEJAVU-LICENSE.txt`.
+![Priority Puzzle replay](assets/replay.jpg)
 
 ## Example
 
-Input (`maps/easy/02_simple_fork.txt`):
+Input — `maps/easy/02_simple_fork.txt`
 
-```
+```text
 nb_drones: 4
 start_hub: start 0 0 [color=green]
 hub: junction 1 0 [color=yellow max_drones=2]
@@ -150,75 +115,41 @@ connection: path_a-goal
 connection: path_b-goal
 ```
 
-Output (4 turns, reference target 8), with the statistics on stderr:
+Expected stdout (one line per turn):
 
-```
+```text
 D1-junction D2-junction
 D1-path_a D2-path_b D3-junction D4-junction
 D1-goal D2-goal D3-path_a D4-path_b
 D3-goal D4-goal
 ```
 
-```
-Total turns: 4
-Moves per turn: 3.00
-Average turns per drone: 3.50
-Total path cost: 12
-```
+## Benchmarks
 
-An invalid map stops the program with the line and the cause:
-
-```
-$ python3 main.py bad_map.txt
-Error: line 3: zone name 'a-b' contains a dash
-```
-
-Results on the provided maps:
-
-| Map | Drones | Turns | Reference target |
-|---|---|---|---|
-| easy / linear path | 2 | 4 | 6 |
-| easy / simple fork | 4 | 4 | 8 |
-| easy / basic capacity | 4 | 4 | 6 |
-| medium / dead end trap | 5 | 8 | 12 |
-| medium / circular loop | 6 | 10 | 15 |
-| medium / priority puzzle | 5 | 6 | 12 |
-| hard / maze nightmare | 8 | 13 | 30 |
-| hard / capacity hell | 12 | 16 | 35 |
-| hard / ultimate challenge | 15 | 26 | 45 |
-| challenger / impossible dream | 25 | 43 | record: 45 |
-
-## Project structure
-
-```
-main.py             Cli: options, error handling, exit status
-network.py          Zone, Connection, DroneNetwork, DronePosition
-map_parser.py       MapParser and ParseError
-reservations.py     ReservationTable (occupancy per turn)
-pathfinder.py       DroneRoutePlanner: reverse Dijkstra and time-aware A*
-simulation.py       Simulation: plans all drones, output lines, statistics
-validator.py        ScheduleValidator: replays the output against the rules
-in_the_terminal.py  TerminalRenderer: colored terminal view
-in_the_window.py    UrsinaRenderer: 2D replay
-level_menu.py       LevelMenu: level selection and replay navigation
-theme.py            Theme: palette, labels, buttons and background
-shaders.py          GLSL shaders of the 2D viewer
-```
-
-All the code lives in classes, and `main.py` only runs `Cli(argv).run()`. The
-terminal and the 2D replay read the schedule through the same
-`Simulation.turn_line` and `Simulation.positions`, so the two views cannot
-drift apart.
+| Map | Drones | Turns | Target |
+|---|---:|---:|---:|
+| Linear Path | 2 | 4 | 6 |
+| Simple Fork | 4 | 4 | 8 |
+| Basic Capacity | 4 | 4 | 6 |
+| Dead End Trap | 5 | 8 | 12 |
+| Circular Loop | 6 | 10 | 15 |
+| Priority Puzzle | 5 | 6 | 12 |
+| Maze Nightmare | 8 | 13 | 30 |
+| Capacity Hell | 12 | 16 | 35 |
+| Ultimate Challenge | 15 | 26 | 45 |
+| The Impossible Dream (bonus) | 25 | 43 | < 45 |
 
 ## Resources
 
-- P. Hart, N. Nilsson, B. Raphael, *A Formal Basis for the Heuristic
-  Determination of Minimum Cost Paths* (1968), the original A*.
-- E. W. Dijkstra, *A note on two problems in connexion with graphs* (1959).
-- D. Silver, *Cooperative Pathfinding* (AIIDE 2005), the reservation table
-  idea used here.
-- Python documentation (`heapq`, `typing`, `argparse`, `enum`):
-  https://docs.python.org/3/
-- PEP 257, PEP 484 and PEP 668: https://peps.python.org/
-- flake8, mypy, pytest and the Ursina API reference
-  (https://www.ursinaengine.org/api_reference).
+- Hart, Nilsson & Raphael (1968), *A Formal Basis for the Heuristic Determination of Minimum Cost Paths*.
+- Dijkstra (1959), *A Note on Two Problems in Connexion with Graphs*.
+- Silver (2005), *Cooperative Pathfinding*.
+- [Python documentation](https://docs.python.org/3/) and [PEPs 257, 484 and 668](https://peps.python.org/).
+- [pytest](https://docs.pytest.org/) and [Ursina API](https://www.ursinaengine.org/api_reference).
+- The airfield artwork was generated for Fly-in. Font license: `assets/fonts/DEJAVU-LICENSE.txt`.
+
+### Use of AI
+
+Claude helped discuss algorithm choices (space-time A*, reservations and
+time-expanded flow) and draft the README. ChatGPT helped review the refactor,
+reproduce edge cases, run regression tests.
